@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s nullglob
 
 # === Config paths (native CLIs are the source of truth) ===
 AWS_CONFIG="${AWS_CONFIG:-$HOME/.aws/config}"
@@ -15,12 +16,25 @@ C_RESET=$'\033[0m'
 
 # === Discovery ===
 
+get_aws_value() {
+  local profile="$1" key="$2"
+  awk -v profile="$profile" -v key="$key" '
+    /^\[/ { found = ($0 == "[profile " profile "]" || (profile == "default" && $0 == "[default]")); next }
+    found && index($0, "=") {
+      k = $0; sub(/[[:space:]]*=.*$/, "", k)
+      if (k != key) next
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+      print v; exit
+    }
+  ' "$AWS_CONFIG" 2>/dev/null
+}
+
 discover_aws() {
   [[ -f "$AWS_CONFIG" ]] || return 0
-  grep -qP '^\[default\]' "$AWS_CONFIG" 2>/dev/null && echo "aws:default"
-  grep -oP '(?<=^\[profile )[^\]]+' "$AWS_CONFIG" 2>/dev/null | while read -r name; do
-    echo "aws:$name"
-  done
+  awk '
+    /^\[default\]/ { print "aws:default" }
+    /^\[profile / { sub(/^\[profile +/, ""); sub(/\].*$/, ""); print "aws:" $0 }
+  ' "$AWS_CONFIG" 2>/dev/null
 }
 
 discover_gcp() {
@@ -47,10 +61,10 @@ discover_k8s() {
 }
 
 discover_all() {
-  discover_aws
-  discover_gcp
-  discover_azure
-  discover_k8s
+  discover_aws || true
+  discover_gcp || true
+  discover_azure || true
+  discover_k8s || true
 }
 
 # === Detail (for fzf preview) ===
@@ -64,11 +78,9 @@ profile_details() {
     aws)
       echo "  aws ❯ $name"
       echo ""
-      name="$name" awk '
-        BEGIN { profile = ENVIRON["name"] }
-        /^\[profile / { found = ($0 == "[profile " profile "]") }
-        /^\[default\]/ { found = ($0 == "[default]" && profile == "default") }
-        found && /^[^[\[]/ && NF { print "  " $0 }
+      awk -v profile="$name" '
+        /^\[/ { found = ($0 == "[profile " profile "]" || (profile == "default" && $0 == "[default]")); next }
+        found && NF { print "  " $0 }
       ' "$AWS_CONFIG" 2>/dev/null
       ;;
     gcp)
@@ -120,7 +132,14 @@ use_profile() {
     name="${entry#*:}"
   else
     local matches
-    matches=$(discover_all | grep ":${entry}$" || true)
+    matches=$(discover_all | awk -v want="$entry" '
+      {
+        name = substr($0, index($0, ":") + 1)
+        short = name
+        if ($0 ~ /^k8s:/) sub(/.*\//, "", short)
+        if (name == want || short == want) print
+      }
+    ')
     local count
     count=$(echo "$matches" | grep -c . || true)
 
@@ -149,12 +168,8 @@ use_profile() {
       login_aws "$name"
       echo "export AWS_PROFILE=$safe_name"
       local region
-      region=$(name="$name" awk '
-        BEGIN { profile = ENVIRON["name"] }
-        /^\[profile / { found = ($0 == "[profile " profile "]") }
-        found && /^region/ { gsub(/^region[[:space:]]*=[[:space:]]*/, ""); print; exit }
-      ' "$AWS_CONFIG" 2>/dev/null || true)
-      [[ -n "$region" ]] && echo "export AWS_REGION=$region"
+      region=$(get_aws_value "$name" "region" || true)
+      [[ -n "$region" ]] && printf 'export AWS_REGION=%q\n' "$region"
       printf '  %s ❯ %s' "$label" "$name" >&2
       [[ -n "$region" ]] && printf ' (%s)' "$region" >&2
       echo "" >&2
@@ -165,7 +180,7 @@ use_profile() {
       local project
       project=$(awk -F= '/^project/ { gsub(/^ +| +$/, "", $2); print $2; exit }' \
         "$GCP_CONFIG_DIR/config_$name" 2>/dev/null || true)
-      [[ -n "$project" ]] && echo "export CLOUDSDK_CORE_PROJECT=$project"
+      [[ -n "$project" ]] && printf 'export CLOUDSDK_CORE_PROJECT=%q\n' "$project"
       printf '  %s ❯ %s' "$label" "$name" >&2
       [[ -n "$project" ]] && printf ' (%s)' "$project" >&2
       echo "" >&2
@@ -310,14 +325,12 @@ cmd_help() {
   local B=$'\033[1m' D=$'\033[2m' R=$'\033[0m'
   cat <<EOF
 
-  ${B}☁️  cloud-auth${R} ${D}— multi-cloud & kubernetes profile manager${R}
+  ${B}☁️  cloud-auth${R} ${D}- multi-cloud & kubernetes profile manager${R}
 
   Discovers profiles from native CLI configs automatically.
 
-  ${D}SELECT${R}
-    ${B}cloud${R}                          pick any profile (fzf)
-
   ${D}ACTIVATE${R}
+    ${B}eval "\$(cloud)"${R}                pick any profile (fzf)
     ${B}eval "\$(cloud use <name>)"${R}     activate profile
     ${B}eval "\$(cloud use aws:dev)"${R}    activate with provider prefix
 
