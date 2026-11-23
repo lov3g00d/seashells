@@ -5,7 +5,7 @@ Multi-cloud & Kubernetes profile manager. Discovers existing profiles from nativ
 ## Quick Start
 
 ```bash
-# With direnv (recommended — preserves your shell, autosuggestions, etc.)
+# With direnv (recommended, preserves your shell, autosuggestions, etc.)
 echo 'use flake "github:lov3g00d/seashells?dir=shells/cloud-auth"' > .envrc
 direnv allow
 
@@ -16,7 +16,7 @@ nix develop 'github:lov3g00d/seashells?dir=shells/cloud-auth'
 Then:
 
 ```bash
-cloud              # fzf picker — select any profile
+eval "$(cloud)"    # fzf picker, activates the selected profile
 cloud ls           # list all discovered profiles
 cloud help         # full help
 ```
@@ -24,10 +24,8 @@ cloud help         # full help
 ## Commands
 
 ```bash
-# Select (fzf)
-cloud                             # pick any profile
-
 # Activate
+eval "$(cloud)"                  # pick any profile (fzf)
 eval "$(cloud use aries)"        # activate by name
 eval "$(cloud use aws:aries)"    # activate with explicit provider
 
@@ -40,7 +38,7 @@ cloud refresh         # re-auth active sessions
 
 ## How It Works
 
-Reads directly from native CLI config files — no separate config to maintain:
+Reads directly from native CLI config files, so there is no separate config to maintain:
 
 | Provider | Source |
 |----------|--------|
@@ -57,5 +55,5 @@ Configure profiles using native CLIs as usual (`aws configure sso`, `gcloud init
 - GCP: `google-cloud-sdk`
 - Azure: `azure-cli`
 - IaC: `terraform`
-- K8s: `kubectl`, `kubectx`, `helm`, `k9s`, `stern`
+- K8s: `kubectl`, `kubectx`, `kubens`, `helm`, `k9s`, `stern`
 - Utils: `jq`, `fzf`
