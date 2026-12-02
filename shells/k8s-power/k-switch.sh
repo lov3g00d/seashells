@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# === Colors ===
 C_K8S=$'\033[35m'
 C_RESET=$'\033[0m'
 C_BOLD=$'\033[1m'
 C_DIM=$'\033[2m'
-
-# === Logic ===
+if [[ -n "${NO_COLOR:-}" ]]; then
+  C_K8S="" C_RESET="" C_BOLD="" C_DIM=""
+fi
 
 k_switch() {
+  local contexts
+  contexts=$(kubectx)
+
+  if [[ -z "$contexts" ]]; then
+    printf 'No contexts found in kubeconfig\n' >&2
+    return 1
+  fi
+
   local context
-  context=$(kubectx | fzf --ansi --header="Select Context" --reverse --border=rounded) || return 0
+  context=$(fzf --ansi --header="Select Context" --reverse --border=rounded <<<"$contexts") || return 0
 
   local namespaces
   namespaces=$(kubectl --context "$context" get namespaces -o name)
@@ -19,13 +27,13 @@ k_switch() {
   local namespace
   namespace=$(sed 's/^namespace\///' <<<"$namespaces" | fzf --ansi --header="Select Namespace" --reverse --border=rounded) || return 0
 
-  kubectx "$context"
-  kubens "$namespace"
+  kubectx "$context" >&2
+  kubens "$namespace" >&2
 
-  printf '\n%s ❯ Context: %s | Namespace: %s%s\n' "$C_K8S" "$context" "$namespace" "$C_RESET"
-  printf 'Starting stern for all pods in %s...\n' "$namespace"
+  printf '\n%s ❯ Context: %s | Namespace: %s%s\n' "$C_K8S" "$context" "$namespace" "$C_RESET" >&2
+  printf 'Starting stern for all pods in %s...\n' "$namespace" >&2
 
-  stern . -n "$namespace"
+  stern . --context "$context" -n "$namespace"
 }
 
 cmd_help() {

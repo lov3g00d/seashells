@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# === Colors ===
 C_SEC=$'\033[31m'
 C_RESET=$'\033[0m'
 C_BOLD=$'\033[1m'
 C_DIM=$'\033[2m'
-
-# === Logic ===
+if [[ -n "${NO_COLOR:-}" ]]; then
+  C_SEC="" C_RESET="" C_BOLD="" C_DIM=""
+fi
 
 summarize() {
   local label="$1" file="$2" count_filter="$3" list_filter="$4"
@@ -47,29 +47,33 @@ quick_scan() {
 
   {
     echo "# Security Scan Summary"
-    echo "Date: $(date)"
-    echo "Target: $target"
+    echo ""
+    echo "- Date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "- Target: $target"
     echo ""
 
     echo "## Secrets (Gitleaks)"
+    echo ""
     summarize "Potential leaks" "$SCAN_TMP/gitleaks.json" \
       'length' \
       '.[] | "  - \(.File):\(.StartLine) \(.RuleID)"'
     echo ""
 
     echo "## Vulnerabilities (Trivy)"
+    echo ""
     summarize "Critical vulnerabilities" "$SCAN_TMP/trivy.json" \
       '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' \
       '.Results[]? | {t: .Target, v: (.Vulnerabilities[]? | select(.Severity == "CRITICAL"))} | "  - \(.v.VulnerabilityID) \(.v.PkgName) \(.v.InstalledVersion) (\(.t))"'
     echo ""
 
     echo "## Static Analysis (Semgrep)"
+    echo ""
     summarize "Total findings" "$SCAN_TMP/semgrep.json" \
       '.results | length' \
       '.results[] | "  - \(.path):\(.start.line) \(.check_id)"'
   } > "$report"
 
-  printf '\n%s ❯ Scan complete. See %s%s\n' "$C_SEC" "$report" "$C_RESET"
+  printf '\n%s ❯ Scan complete. See %s%s\n' "$C_SEC" "$report" "$C_RESET" >&2
 }
 
 cmd_help() {
@@ -87,7 +91,7 @@ cmd_help() {
     semgrep    static analysis findings
 
   ${C_DIM}TOOLS${C_RESET}
-    trivy, semgrep, gitleaks, zap
+    trivy, semgrep, gitleaks, zap (Linux only)
 
 EOF
 }

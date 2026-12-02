@@ -6,11 +6,14 @@ Database and queue clients behind one alias-based connect command.
 
 ```bash
 # With direnv
-echo 'use flake "github:lov3g00d/seashells?dir=shells/data-debug"' > .envrc
+echo 'use flake "github:lov3g00d/seashells#data-debug"' > .envrc
 direnv allow
 
 # Or directly
-nix develop 'github:lov3g00d/seashells?dir=shells/data-debug'
+nix develop 'github:lov3g00d/seashells#data-debug'
+
+# Or only the helper
+nix run 'github:lov3g00d/seashells#connect-db' -- local-pg
 ```
 
 Then:
@@ -50,4 +53,4 @@ The URL is passed on the client's command line, so keep passwords out of the fil
 - MySQL: `mycli`
 - Redis: `redis-cli`
 - Kafka: `kcat` (built without Avro support)
-- Utils: `jq`, `fzf`
+- Utils: `jq`, `fzf`, `curl`, `git`, `starship`

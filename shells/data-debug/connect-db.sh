@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# === Colors ===
 C_DATA=$'\033[34m'
 C_RESET=$'\033[0m'
 C_BOLD=$'\033[1m'
 C_DIM=$'\033[2m'
+if [[ -n "${NO_COLOR:-}" ]]; then
+  C_DATA="" C_RESET="" C_BOLD="" C_DIM=""
+fi
 
-# === Config ===
 CONFIG="${CONNECT_DB_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/seashells/connect-db.conf}"
-
-# === Logic ===
 
 require_config() {
   [[ -f "$CONFIG" ]] && return 0
@@ -69,7 +68,7 @@ connect_db() {
       fi
       ;;
     *)
-      printf 'Unknown connection protocol for %s: %s\n' "$alias" "$url" >&2
+      printf 'Unsupported URL scheme for alias "%s" in %s\n' "$alias" "$CONFIG" >&2
       return 1
       ;;
   esac

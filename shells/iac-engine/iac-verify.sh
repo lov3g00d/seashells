@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# === Colors ===
 C_IAC=$'\033[32m'
 C_RESET=$'\033[0m'
 C_BOLD=$'\033[1m'
 C_DIM=$'\033[2m'
-
-# === Logic ===
+if [[ -n "${NO_COLOR:-}" ]]; then
+  C_IAC="" C_RESET="" C_BOLD="" C_DIM=""
+fi
 
 has_cloud_identity() {
   local status
-  status=$(cloud status)
+  status=$(cloud status) || return 1
   awk '
     /^=== Kubernetes ===/ { exit }
-    /\[ok\]/ { ok = 1 }
+    /\[ok\]$/ { ok = 1 }
     END { exit !ok }
   ' <<<"$status"
 }
@@ -29,7 +29,7 @@ iac_verify() {
   if ! has_cloud_identity; then
     printf '\n%s ❯ No active cloud identity found.%s\n' "$C_BOLD" "$C_RESET" >&2
     printf 'Please authenticate first:\n' >&2
-    printf '  eval "%s"\n\n' "\$(cloud use <profile>)" >&2
+    printf '  %s\n\n' "activation=\$(cloud use <profile>) && eval \"\$activation\"" >&2
     return 1
   fi
 
@@ -48,7 +48,7 @@ cmd_help() {
 
   ${C_DIM}IDENTITY${C_RESET}
     Passes when ${C_BOLD}cloud status${C_RESET} reports [ok] for AWS, GCP or Azure.
-    Activate one with ${C_BOLD}eval "\$(cloud use <name>)"${C_RESET}.
+    Activate one with ${C_BOLD}activation=\$(cloud use <name>) && eval "\$activation"${C_RESET}.
 
   ${C_DIM}TOOLS${C_RESET}
     terraform, terragrunt, ansible, cloud

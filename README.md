@@ -20,23 +20,30 @@
 
 ## Available Shells
 
-| Shell | Description |
-|-------|-------------|
-| [cloud-auth](./shells/cloud-auth) | AWS, GCP, Azure authentication with fzf selector |
-| [k8s-power](./shells/k8s-power) | SRE suite for K8s orchestration (k9s, stern, k-switch) |
-| [sec-audit](./shells/sec-audit) | Security scanning toolkit (trivy, semgrep, gitleaks) |
-| [iac-engine](./shells/iac-engine) | Safe IaC provisioning (terraform, terragrunt) |
-| [data-debug](./shells/data-debug) | Database and queue interaction (pgcli, mycli, kcat) |
+| Shell | Helper | Description |
+|-------|--------|-------------|
+| [cloud-auth](./shells/cloud-auth) | `cloud` | AWS, GCP, Azure and Kubernetes profile switching with fzf selector |
+| [k8s-power](./shells/k8s-power) | `k-switch` | SRE suite for K8s orchestration (kubectl, helm, k9s, stern) |
+| [sec-audit](./shells/sec-audit) | `quick-scan` | Security scanning toolkit (trivy, semgrep, gitleaks) |
+| [iac-engine](./shells/iac-engine) | `iac-verify` | Safe IaC provisioning (terraform, terragrunt, ansible) |
+| [data-debug](./shells/data-debug) | `connect-db` | Database and queue interaction (pgcli, mycli, redis-cli, kcat) |
 
 ## Usage
 
+Requires Nix with the `nix-command` and `flakes` experimental features enabled.
+
 ```bash
 # Use a specific shell
-nix develop 'github:lov3g00d/seashells?dir=shells/cloud-auth'
+nix develop 'github:lov3g00d/seashells#cloud-auth'
 
 # With direnv
-echo 'use flake "github:lov3g00d/seashells?dir=shells/cloud-auth"' > .envrc
+echo 'use flake "github:lov3g00d/seashells#cloud-auth"' > .envrc
+
+# Run a single helper without entering its shell
+nix run 'github:lov3g00d/seashells#cloud' -- ls
 ```
+
+Banners and helpers honour `NO_COLOR`.
 
 ## Adding to Flake Registry
 
@@ -49,15 +56,64 @@ nix.registry.seashells.to = {
 };
 ```
 
+Or imperatively:
+
+```bash
+nix registry add seashells github:lov3g00d/seashells
+```
+
 Then use:
 
 ```bash
-nix develop 'flake:seashells?dir=shells/cloud-auth'
+nix develop 'seashells#cloud-auth'
+```
+
+## Prompt
+
+Every shell exports `SEASHELL` (icon and shell name, e.g. `☁️ cloud-auth`) for your prompt. With starship:
+
+```toml
+# ~/.config/starship.toml
+[env_var.SEASHELL]
+format = "[$env_value]($style) "
+style = "bold"
+```
+
+## Composing
+
+Pull a shell into your own flake with `inputsFrom`. Its packages, banner and `SEASHELL` come along:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    seashells.url = "github:lov3g00d/seashells";
+  };
+
+  outputs = {
+    nixpkgs,
+    seashells,
+    ...
+  }: let
+    system = "x86_64-linux";
+    pkgs = nixpkgs.legacyPackages.${system};
+  in {
+    devShells.${system}.default = pkgs.mkShell {
+      inputsFrom = [seashells.devShells.${system}.k8s-power];
+      packages = [pkgs.hello];
+    };
+  };
+}
 ```
 
 ## Contributing
 
-Add new shells under `shells/<name>/` with their own `flake.nix`, `flake.lock` and `README.md`, plus a row in the table above.
+Add new shells under `shells/<name>/` with a `default.nix`, the helper script and a `README.md`, register the shell and its helper in `flake.nix`, and add a row to the table above.
+
+```bash
+nix flake check   # builds every shell, runs shellcheck and the offline tests in tests/helpers.sh, checks formatting
+nix fmt .         # formats with alejandra
+```
 
 ## License
 
