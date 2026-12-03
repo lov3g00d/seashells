@@ -1,59 +1,66 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s nullglob
 
-# === Config paths (native CLIs are the source of truth) ===
-AWS_CONFIG="${AWS_CONFIG:-$HOME/.aws/config}"
-GCP_CONFIG_DIR="${GCP_CONFIG_DIR:-$HOME/.config/gcloud/configurations}"
-AZURE_PROFILE="${AZURE_PROFILE:-$HOME/.azure/azureProfile.json}"
+AWS_CONFIG="${AWS_CONFIG_FILE:-$HOME/.aws/config}"
+GCP_CONFIG_DIR="${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}/configurations"
+AZURE_PROFILE="${AZURE_CONFIG_DIR:-$HOME/.azure}/azureProfile.json"
 
-# === ANSI colors ===
-C_AWS=$'\033[33m'     # yellow
-C_GCP=$'\033[34m'     # blue
-C_AZURE=$'\033[36m'   # cyan
-C_K8S=$'\033[35m'     # magenta
+C_AWS=$'\033[33m'
+C_GCP=$'\033[34m'
+C_AZURE=$'\033[36m'
+C_K8S=$'\033[35m'
 C_RESET=$'\033[0m'
+C_BOLD=$'\033[1m'
+C_DIM=$'\033[2m'
+if [[ -n "${NO_COLOR:-}" ]]; then
+  C_AWS="" C_GCP="" C_AZURE="" C_K8S="" C_RESET="" C_BOLD="" C_DIM=""
+fi
 
-# === Discovery ===
+get_aws_value() {
+  local profile="$1" key="$2"
+  awk -v profile="$profile" -v key="$key" '
+    /^\[/ { found = ($0 == "[profile " profile "]" || (profile == "default" && $0 == "[default]")); next }
+    found && index($0, "=") {
+      k = $0; sub(/[[:space:]]*=.*$/, "", k)
+      if (k != key) next
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+      print v; exit
+    }
+  ' "$AWS_CONFIG" 2>/dev/null
+}
 
 discover_aws() {
   [[ -f "$AWS_CONFIG" ]] || return 0
-  grep -qP '^\[default\]' "$AWS_CONFIG" 2>/dev/null && echo "aws:default"
-  grep -oP '(?<=^\[profile )[^\]]+' "$AWS_CONFIG" 2>/dev/null | while read -r name; do
-    echo "aws:$name"
-  done
+  awk '
+    /^\[default\]/ { print "aws:default" }
+    /^\[profile / { sub(/^\[profile +/, ""); sub(/\].*$/, ""); print "aws:" $0 }
+  ' "$AWS_CONFIG" 2>/dev/null
 }
 
 discover_gcp() {
-  [[ -d "$GCP_CONFIG_DIR" ]] || return 0
+  local f
   for f in "$GCP_CONFIG_DIR"/config_*; do
     [[ -f "$f" ]] || continue
-    local name
-    name=$(basename "$f" | sed 's/^config_//')
-    echo "gcp:$name"
+    echo "gcp:${f##*/config_}"
   done
 }
 
 discover_azure() {
   [[ -f "$AZURE_PROFILE" ]] || return 0
-  jq -r '.subscriptions[].name // empty' "$AZURE_PROFILE" 2>/dev/null | while read -r name; do
-    echo "azure:$name"
-  done
+  jq -r '.subscriptions[].name // empty | "azure:" + .' "$AZURE_PROFILE" 2>/dev/null
 }
 
 discover_k8s() {
-  kubectl config get-contexts -o name 2>/dev/null | while read -r name; do
-    echo "k8s:$name"
-  done
+  kubectl config get-contexts -o name 2>/dev/null | sed 's/^/k8s:/'
 }
 
 discover_all() {
-  discover_aws
-  discover_gcp
-  discover_azure
-  discover_k8s
+  discover_aws || true
+  discover_gcp || true
+  discover_azure || true
+  discover_k8s || true
 }
-
-# === Detail (for fzf preview) ===
 
 profile_details() {
   local entry="$1"
@@ -64,11 +71,9 @@ profile_details() {
     aws)
       echo "  aws ❯ $name"
       echo ""
-      name="$name" awk '
-        BEGIN { profile = ENVIRON["name"] }
-        /^\[profile / { found = ($0 == "[profile " profile "]") }
-        /^\[default\]/ { found = ($0 == "[default]" && profile == "default") }
-        found && /^[^[\[]/ && NF { print "  " $0 }
+      awk -v profile="$name" '
+        /^\[/ { found = ($0 == "[profile " profile "]" || (profile == "default" && $0 == "[default]")); next }
+        found && NF { print "  " $0 }
       ' "$AWS_CONFIG" 2>/dev/null
       ;;
     gcp)
@@ -92,8 +97,6 @@ profile_details() {
   esac
 }
 
-# === Activation ===
-
 login_aws() {
   local name="$1"
   aws sts get-caller-identity --profile "$name" &>/dev/null || aws sso login --profile "$name" >&2
@@ -101,13 +104,12 @@ login_aws() {
 
 login_gcp() {
   local name="$1"
-  gcloud config configurations activate "$name" 2>/dev/null >&2
-  gcloud auth print-access-token &>/dev/null 2>&1 || gcloud auth login --update-adc >&2
+  gcloud auth print-access-token --configuration "$name" &>/dev/null || gcloud auth login --configuration "$name" >&2
 }
 
 login_azure() {
   local name="$1"
-  az account show &>/dev/null || az login >&2
+  az account get-access-token --subscription "$name" &>/dev/null || az login >&2
   az account set --subscription "$name" >&2
 }
 
@@ -120,7 +122,14 @@ use_profile() {
     name="${entry#*:}"
   else
     local matches
-    matches=$(discover_all | grep ":${entry}$" || true)
+    matches=$(discover_all | awk -v want="$entry" '
+      {
+        name = substr($0, index($0, ":") + 1)
+        short = name
+        if ($0 ~ /^k8s:/) sub(/.*\//, "", short)
+        if (name == want || short == want) print
+      }
+    ')
     local count
     count=$(echo "$matches" | grep -c . || true)
 
@@ -130,7 +139,7 @@ use_profile() {
     elif [[ "$count" -gt 1 ]]; then
       echo "Ambiguous name '$entry', matches:" >&2
       echo "$matches" >&2
-      echo "Use provider:name format (e.g. aws:$entry)" >&2
+      echo "Use provider:name format (e.g. ${matches%%$'\n'*})" >&2
       return 1
     fi
 
@@ -149,23 +158,23 @@ use_profile() {
       login_aws "$name"
       echo "export AWS_PROFILE=$safe_name"
       local region
-      region=$(name="$name" awk '
-        BEGIN { profile = ENVIRON["name"] }
-        /^\[profile / { found = ($0 == "[profile " profile "]") }
-        found && /^region/ { gsub(/^region[[:space:]]*=[[:space:]]*/, ""); print; exit }
-      ' "$AWS_CONFIG" 2>/dev/null || true)
-      [[ -n "$region" ]] && echo "export AWS_REGION=$region"
+      region=$(get_aws_value "$name" "region" || true)
+      [[ -n "$region" ]] && printf 'export AWS_REGION=%q\n' "$region"
       printf '  %s ❯ %s' "$label" "$name" >&2
       [[ -n "$region" ]] && printf ' (%s)' "$region" >&2
       echo "" >&2
       ;;
     gcp)
+      if [[ ! -f "$GCP_CONFIG_DIR/config_$name" ]]; then
+        echo "Profile not found: $entry" >&2
+        return 1
+      fi
       login_gcp "$name"
       echo "export CLOUDSDK_ACTIVE_CONFIG_NAME=$safe_name"
       local project
       project=$(awk -F= '/^project/ { gsub(/^ +| +$/, "", $2); print $2; exit }' \
         "$GCP_CONFIG_DIR/config_$name" 2>/dev/null || true)
-      [[ -n "$project" ]] && echo "export CLOUDSDK_CORE_PROJECT=$project"
+      [[ -n "$project" ]] && printf 'export CLOUDSDK_CORE_PROJECT=%q\n' "$project"
       printf '  %s ❯ %s' "$label" "$name" >&2
       [[ -n "$project" ]] && printf ' (%s)' "$project" >&2
       echo "" >&2
@@ -176,7 +185,7 @@ use_profile() {
       printf '  %s ❯ %s\n' "$label" "$name" >&2
       ;;
     k8s)
-      echo "kubectl config use-context $safe_name"
+      kubectl config use-context "$name" >/dev/null
       printf '  %s ❯ %s\n' "$label" "${name##*/}" >&2
       ;;
     *)
@@ -185,8 +194,6 @@ use_profile() {
       ;;
   esac
 }
-
-# === Commands ===
 
 label_for() {
   case "$1" in
@@ -243,18 +250,18 @@ cmd_status() {
   fi
   if [[ -n "${CLOUDSDK_ACTIVE_CONFIG_NAME:-}" ]]; then
     echo -n "  ${C_GCP}gcp${C_RESET}  $CLOUDSDK_ACTIVE_CONFIG_NAME "
-    gcloud auth print-access-token &>/dev/null 2>&1 && echo "[ok]" || echo "[expired]"
+    gcloud auth print-access-token --configuration "$CLOUDSDK_ACTIVE_CONFIG_NAME" &>/dev/null && echo "[ok]" || echo "[expired]"
   fi
   if [[ -n "${AZURE_SUBSCRIPTION:-}" ]]; then
     echo -n "  ${C_AZURE}azure${C_RESET}  $AZURE_SUBSCRIPTION "
-    az account show &>/dev/null && echo "[ok]" || echo "[expired]"
+    az account get-access-token --subscription "$AZURE_SUBSCRIPTION" &>/dev/null && echo "[ok]" || echo "[expired]"
   fi
   echo "=== Kubernetes ==="
   local k8s
   k8s=$(kubectl config current-context 2>/dev/null || true)
   if [[ -n "$k8s" ]]; then
     echo -n "  ${C_K8S}k8s${C_RESET}  ${k8s##*/} "
-    kubectl cluster-info &>/dev/null 2>&1 && echo "[ok]" || echo "[unreachable]"
+    kubectl version --request-timeout=5s &>/dev/null && echo "[reachable]" || echo "[unreachable]"
   else
     echo "  none"
   fi
@@ -262,7 +269,7 @@ cmd_status() {
 
 cmd_refresh() {
   [[ -n "${AWS_PROFILE:-}" ]] && { echo "Refreshing AWS..." >&2; aws sso login --profile "$AWS_PROFILE" >&2; }
-  [[ -n "${CLOUDSDK_ACTIVE_CONFIG_NAME:-}" ]] && { echo "Refreshing GCP..." >&2; gcloud auth login --update-adc >&2; }
+  [[ -n "${CLOUDSDK_ACTIVE_CONFIG_NAME:-}" ]] && { echo "Refreshing GCP..." >&2; gcloud auth login --configuration "$CLOUDSDK_ACTIVE_CONFIG_NAME" >&2; }
   [[ -n "${AZURE_SUBSCRIPTION:-}" ]] && { echo "Refreshing Azure..." >&2; az login >&2; }
   echo "Done" >&2
 }
@@ -279,7 +286,6 @@ cmd_pick() {
     return 1
   fi
 
-  # Build tab-separated lines: colored_display \t provider:name
   local items
   items=$(echo "$profiles" | while read -r entry; do
     local provider="${entry%%:*}"
@@ -293,50 +299,45 @@ cmd_pick() {
 
   local selected
   selected=$(echo "$items" | fzf --ansi \
-    --header=$'cloud-auth' \
+    --header=cloud-auth \
     --height=60% --reverse --border=rounded \
     --delimiter=$'\t' --with-nth=1 \
     --preview="$0 _detail {2}" \
     --preview-window=right:40%:wrap) || return 0
 
-  # Extract provider:name from second tab-separated field
-  local entry
-  entry="${selected#*	}"
-
-  use_profile "$entry"
+  use_profile "${selected#*$'\t'}"
 }
 
 cmd_help() {
-  local B=$'\033[1m' D=$'\033[2m' R=$'\033[0m'
   cat <<EOF
 
-  ${B}☁️  cloud-auth${R} ${D}— multi-cloud & kubernetes profile manager${R}
+  ${C_BOLD}☁️  cloud-auth${C_RESET} ${C_DIM}- multi-cloud & kubernetes profile manager${C_RESET}
 
   Discovers profiles from native CLI configs automatically.
 
-  ${D}SELECT${R}
-    ${B}cloud${R}                          pick any profile (fzf)
+  ${C_DIM}ACTIVATE${C_RESET}
+    ${C_BOLD}activation=\$(cloud) && eval "\$activation"${C_RESET}
+        pick any profile (fzf)
+    ${C_BOLD}activation=\$(cloud use <name>) && eval "\$activation"${C_RESET}
+        activate profile
+    ${C_BOLD}activation=\$(cloud use aws:dev) && eval "\$activation"${C_RESET}
+        activate with provider prefix
 
-  ${D}ACTIVATE${R}
-    ${B}eval "\$(cloud use <name>)"${R}     activate profile
-    ${B}eval "\$(cloud use aws:dev)"${R}    activate with provider prefix
+  ${C_DIM}INFO${C_RESET}
+    ${C_BOLD}cloud ls${C_RESET}                       list all profiles
+    ${C_BOLD}cloud current${C_RESET}                  active profiles
+    ${C_BOLD}cloud status${C_RESET}                   cloud auth [ok], cluster [reachable]
+    ${C_BOLD}cloud refresh${C_RESET}                  re-auth active sessions
+    ${C_BOLD}cloud help${C_RESET}                     show this help
 
-  ${D}INFO${R}
-    ${B}cloud ls${R}                       list all profiles
-    ${B}cloud current${R}                  active profiles
-    ${B}cloud status${R}                   auth status check
-    ${B}cloud refresh${R}                  re-auth active sessions
-
-  ${D}SOURCES${R}
-    ${C_AWS}aws${R}     ~/.aws/config
-    ${C_GCP}gcp${R}     ~/.config/gcloud/configurations/
-    ${C_AZURE}azure${R}   ~/.azure/azureProfile.json
-    ${C_K8S}k8s${R}     kubectl config get-contexts
+  ${C_DIM}SOURCES${C_RESET}
+    ${C_AWS}aws${C_RESET}     $AWS_CONFIG
+    ${C_GCP}gcp${C_RESET}     $GCP_CONFIG_DIR/
+    ${C_AZURE}azure${C_RESET}   $AZURE_PROFILE
+    ${C_K8S}k8s${C_RESET}     kubectl config get-contexts
 
 EOF
 }
-
-# === Main ===
 
 case "${1:-}" in
   "")              cmd_pick ;;
